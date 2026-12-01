@@ -7,6 +7,13 @@ import crypto from 'crypto'
 import { sendVerificationLink } from "../services/emailsend.service.js";
 import { clearAuthCookies, createSession, generateAuthTokens, hashToken, REFRESH_TOKEN_TTL_MS, setAuthCookies } from "../services/token.service.js";
 import { createGoogleAuthRequest, getGoogleProfile } from "../services/google.service.js";
+import { permission, userPermissions } from "../models/company.schema.js";
+
+type Permission = (typeof permission.enumValues)[number];
+const isPermission = (p: unknown): p is Permission =>
+  typeof p === "string" && (permission.enumValues as readonly string[]).includes(p);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const oauthCookie: CookieOptions = {
   httpOnly: true,
@@ -551,6 +558,65 @@ const UserController = {
     }
   },
 
+  // Admin-only: replaces the target user's permission set with exactly `permissions`.
+  // An empty array revokes everything.
+  modifyPermissions: async (req: Request, res: Response) => {
+    try {
+      const adminId = req.user?.userId;
+      if (!adminId) return res.status(401).json({ status_code: 401, message: "Unauthorized" });
+
+      const { userId, permissions } = req.body ?? {};
+
+      if (typeof userId !== "string" || !UUID_RE.test(userId)) {
+        return res.status(400).json({ status_code: 400, message: "Valid user id is required" });
+      }
+      if (!Array.isArray(permissions) || !permissions.every(isPermission)) {
+        return res.status(400).json({ status_code: 400, message: "Invalid permissions" });
+      }
+
+      const [admin] = await db
+        .select({ role: users.role, companyId: users.companyId })
+        .from(users)
+        .where(eq(users.id, adminId))
+        .limit(1);
+      if (!admin || admin.role !== "admin" || !admin.companyId) {
+        return res.status(403).json({ status_code: 403, message: "Only admins can modify permissions" });
+      }
+
+      // Target must be in the admin's own company; 404 either way so we don't leak other companies' users.
+      const [target] = await db
+        .select({ id: users.id, role: users.role })
+        .from(users)
+        .where(and(eq(users.id, userId), eq(users.companyId, admin.companyId)))
+        .limit(1);
+      if (!target) {
+        return res.status(404).json({ status_code: 404, message: "User not found" });
+      }
+      if (target.role === "admin" && target.id !== adminId) {
+        return res.status(403).json({ status_code: 403, message: "Admins cannot modify other admins' permissions" });
+      }
+
+      const unique = [...new Set(permissions)];
+
+      await db.transaction(async (tx) => {
+        await tx.delete(userPermissions).where(eq(userPermissions.userId, target.id));
+        if (unique.length > 0) {
+          await tx.insert(userPermissions).values(
+            unique.map((p) => ({ userId: target.id, permission: p, grantedBy: adminId })),
+          );
+        }
+      });
+
+      return res.status(200).json({
+        status_code: 200,
+        message: "Permissions updated",
+        permissions: unique,
+      });
+    } catch (error) {
+      console.error("Modify permissions error:", error);
+      return res.status(500).json({ status_code: 500, message: "Internal server error" });
+    }
+  },
 };
 
 export default UserController;
