@@ -24,5 +24,6 @@ userRoutes.get('/me', authenticateToken, UserController.me)
 userRoutes.post('/resend-verification', resendIpLimiter, resendPerEmailLimiter, UserController.resendVerificationEmail)
 userRoutes.post('/forgot-password', forgotIpLimiter, forgotPerEmailLimiter, UserController.forgotPassword)
 userRoutes.post('/reset-password', resetIpLimiter, UserController.resetPassword)
+userRoutes.put('/users/permissions', authenticateToken, UserController.modifyPermissions)
 
 export default userRoutes
